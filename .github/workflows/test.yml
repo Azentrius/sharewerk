@@ -73,7 +73,18 @@ jobs:
           ./setup.sh --domain sharewerk.test --no-start
           compose() { docker compose -f compose.yaml -f compose.caddy.yaml -f tests/ci/compose.ci.yaml "$@"; }
           trap 'compose logs --no-color | tail -n 60; compose down -v' EXIT
-          compose up -d --wait --wait-timeout 180
+          # In some runs port 443 of the runner was already taken: show by what, then try again.
+          # Any other error fails at once.
+          for attempt in 1 2 3; do
+            if compose up -d --wait --wait-timeout 180 > "$RUNNER_TEMP/up.log" 2>&1; then break; fi
+            cat "$RUNNER_TEMP/up.log"
+            grep -qF 'address already in use' "$RUNNER_TEMP/up.log" || exit 1
+            echo "Sockets on the ports 80 and 443 (attempt $attempt of 3):"
+            sudo ss -anptu '( sport = :80 or sport = :443 )'
+            if [ "$attempt" = 3 ]; then exit 1; fi
+            compose down
+            sleep 15
+          done
           get() { curl -sS --retry 10 --retry-delay 2 --retry-all-errors --insecure --resolve "sharewerk.test:$1:127.0.0.1" "${@:2}"; }
           get 443 https://sharewerk.test/healthz | grep -F '"ok":true'
           test "$(get 443 -o /dev/null -w '%{http_code}' https://sharewerk.test/)" = 303      # to the token login
